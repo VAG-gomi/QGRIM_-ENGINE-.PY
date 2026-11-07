@@ -1,0 +1,12 @@
+[project]
+name = "qgrim"
+version = "2.1.0"
+description = "QGRIM v2.1 — classical 4-qubit state-vector simulator, stdlib only, Pydroid-ready"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.scripts]
+qgrim = "QGRIM_ENGINE:cli"
+
+[tool.pytest.ini_options]
+testpaths = ["test_bell.py", "test_ccx.py", "test_cnot.py", "test_cz.py", "test_entropy.py", "test_ghz.py", "test_grover.py", "test_measure.py", "test_noise.py", "test_sample.py", "test_swap.py", "test_api_contracts.py"]

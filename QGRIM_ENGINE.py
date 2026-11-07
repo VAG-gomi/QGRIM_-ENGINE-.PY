@@ -1,13 +1,13 @@
-===================================================
+# ===================================================
 
-44% credit goes to replit agent.For writing codes!
+# 44% credit goes to replit agent.For writing codes!
 
-====================================================
+# ====================================================
 #!/usr/bin/env python3
 """
-QGRIM v2.1 — Unified Quantum Circuit Engine  [Complete Edition]
+QGRIM v2.1 — Unified Quantum Circuit Engine  [Reconstructed Engineering Edition]
 ===============================================================
-Self-contained single file. Runs on any Python 3.8+ including Pydroid (Android).
+Self-contained runtime module. Runs on Python 3.8+ including Pydroid (Android); tests and provenance are distributed separately.
 No external packages needed — stdlib only.
 
 Features:
@@ -22,7 +22,7 @@ Features:
   • CHSH Bell inequality test with correlation measurement
   • Interactive REPL with undo, save, load, formula, bloch commands
   • Shot sampler with ASCII histogram
-  • 16 built-in circuits: Bell, GHZ, QFT, teleportation, Deutsch, Bernstein-Vazirani,
+  • 19 built-in circuits: Bell, GHZ, QFT, teleportation, Deutsch, Bernstein-Vazirani,
     Grover search, superdense coding, quantum RNG, cluster state, QPE sketch, and more
   • Save/load .qasm programs to disk (Pydroid storage compatible)
   • Hex export for FPGA flashing via SPI
@@ -31,7 +31,7 @@ Features:
 
 Usage (Pydroid):
   Open this file in Pydroid and tap Run. A numbered menu appears.
-  No pip install, no internet, no other files needed.
+  No pip install or internet is required for direct built-in execution; tests and provenance are separate files.
 
 Usage (desktop):
   python3 QGRIM_ENGINE.py                      # interactive menu
@@ -49,6 +49,7 @@ Usage (desktop):
 from __future__ import annotations
 import math
 import random
+import numbers
 import sys
 import os
 import cmath
@@ -123,6 +124,16 @@ def _encode(op: int, a: int = 0, b: int = 0, imm: int = 0) -> int:
     return (op << 12) | (a << 8) | (b << 4) | imm
 
 
+def _validate_qubits(qubits: List[int], lineno: int, mnem: str) -> None:
+    """Reject operands outside the simulator's four-qubit domain."""
+    for q in qubits:
+        if not (0 <= q < QUBITS):
+            raise AsmError(
+                f"line {lineno}: {mnem} qubit {q} out of range "
+                f"(valid 0-{QUBITS - 1})"
+            )
+
+
 def assemble(source: str) -> List[int]:
     """
     Convert QASM text to 16-bit instruction words.
@@ -145,6 +156,11 @@ def assemble(source: str) -> List[int]:
       CZ  c t       — Controlled-Z
       CCX c1 c2 t   — Toffoli (c1, c2 in A,B; target in IMM)
       RZ  q idx     — RZ rotation (same encoding as PHASE)
+            IFX m q        — simulator-only X(q) if measurement m == 1
+      IFZ m q        — simulator-only Z(q) if measurement m == 1
+      MARK basis     — simulator-only phase flip of one basis state
+      REFLECT basis  — simulator-only reflection: +1 on basis, -1 elsewhere
+
     """
     out: List[int] = []
     for lineno, raw in enumerate(source.splitlines(), 1):
@@ -161,33 +177,42 @@ def assemble(source: str) -> List[int]:
         # ── macro aliases ─────────────────────────────────────────
         if mnem == "S":
             if len(args) < 1: raise AsmError(f"line {lineno}: S needs 1 arg")
+            _validate_qubits(args[:1], lineno, mnem)
             out.append(_encode(0x5, args[0], 0, 4))
         elif mnem == "T":
             if len(args) < 1: raise AsmError(f"line {lineno}: T needs 1 arg")
+            _validate_qubits(args[:1], lineno, mnem)
             out.append(_encode(0x5, args[0], 0, 2))
         elif mnem == "Z":
             if len(args) < 1: raise AsmError(f"line {lineno}: Z needs 1 arg")
+            _validate_qubits(args[:1], lineno, mnem)
             out.append(_encode(0x5, args[0], 0, 8))
         elif mnem == "SDG":
             if len(args) < 1: raise AsmError(f"line {lineno}: SDG needs 1 arg")
+            _validate_qubits(args[:1], lineno, mnem)
             out.append(_encode(0x5, args[0], 0, 12))
         elif mnem == "TDG":
             if len(args) < 1: raise AsmError(f"line {lineno}: TDG needs 1 arg")
+            _validate_qubits(args[:1], lineno, mnem)
             out.append(_encode(0x5, args[0], 0, 14))
         elif mnem in ("CX", "NOT_ALIAS"):
             # CX = CNOT
             if len(args) < 2: raise AsmError(f"line {lineno}: CX needs 2 args")
+            _validate_qubits(args[:2], lineno, mnem)
             out.append(_encode(0x3, args[0], args[1]))
         elif mnem == "NOT":
             if len(args) < 1: raise AsmError(f"line {lineno}: NOT needs 1 arg")
+            _validate_qubits(args[:1], lineno, mnem)
             out.append(_encode(0x2, args[0]))
         elif mnem == "TOFFOLI":
             if len(args) < 3: raise AsmError(f"line {lineno}: TOFFOLI needs 3 args")
+            _validate_qubits(args[:3], lineno, mnem)
             out.append(_encode(0xC, args[0], args[1], args[2]))
         elif mnem == "CY":
             # CY(c, t) = SDG t; CNOT c t; S t
             if len(args) < 2: raise AsmError(f"line {lineno}: CY needs 2 args")
             c, t = args[0], args[1]
+            _validate_qubits([c, t], lineno, mnem)
             out.append(_encode(0x5, t, 0, 12))  # SDG target
             out.append(_encode(0x3, c, t))       # CNOT
             out.append(_encode(0x5, t, 0, 4))   # S target
@@ -195,6 +220,7 @@ def assemble(source: str) -> List[int]:
             # CH(c, t) = S t; H t; T t; CNOT c t; TDG t; H t; SDG t
             if len(args) < 2: raise AsmError(f"line {lineno}: CH needs 2 args")
             c, t = args[0], args[1]
+            _validate_qubits([c, t], lineno, mnem)
             out.append(_encode(0x5, t, 0, 4))   # S t
             out.append(_encode(0x1, t))          # H t
             out.append(_encode(0x5, t, 0, 2))   # T t
@@ -202,6 +228,25 @@ def assemble(source: str) -> List[int]:
             out.append(_encode(0x5, t, 0, 14))  # TDG t
             out.append(_encode(0x1, t))          # H t
             out.append(_encode(0x5, t, 0, 12))  # SDG t
+        elif mnem in ("IFX", "IFZ"):
+            # Simulator-only measurement-controlled corrections. These use
+            # reserved nonzero NOP fields; 0x0000 remains a raw NOP.
+            if len(args) < 2:
+                raise AsmError(f"line {lineno}: {mnem} needs measurement and target qubits")
+            _validate_qubits(args[:2], lineno, mnem)
+            cond_code = 1 if mnem == "IFX" else 2
+            out.append(_encode(0x0, args[0], args[1], cond_code))
+        elif mnem in ("MARK", "REFLECT"):
+            # Simulator-only four-qubit basis operators. These use reserved
+            # NOP fields and are an engineering extension, not hardware ISA.
+            if len(args) < 1:
+                raise AsmError(f"line {lineno}: {mnem} needs a basis index")
+            if not (0 <= args[0] < STATES):
+                raise AsmError(
+                    f"line {lineno}: {mnem} basis must be in range 0-{STATES - 1}"
+                )
+            op_code = 3 if mnem == "MARK" else 4
+            out.append(_encode(0x0, args[0], 0, op_code))
         # ── ISA + software-extension opcodes ─────────────────────
         elif mnem in ALL_OPCODES:
             op = ALL_OPCODES[mnem]
@@ -209,13 +254,17 @@ def assemble(source: str) -> List[int]:
                 if mnem in ("NOP", "INIT", "HALT"):
                     out.append(_encode(op))
                 elif mnem in ("H", "X", "Y", "MEASURE"):
+                    _validate_qubits(args[:1], lineno, mnem)
                     out.append(_encode(op, args[0]))
                 elif mnem in ("CNOT", "SWAP", "CZ"):
+                    _validate_qubits(args[:2], lineno, mnem)
                     out.append(_encode(op, args[0], args[1]))
                 elif mnem in ("PHASE", "RZ"):
+                    _validate_qubits(args[:1], lineno, mnem)
                     out.append(_encode(op, args[0], 0, args[1]))
                 elif mnem == "CCX":
                     # c1=A, c2=B, target=IMM
+                    _validate_qubits(args[:3], lineno, mnem)
                     out.append(_encode(op, args[0], args[1], args[2]))
                 elif mnem == "LOAD_AMP":
                     out.append(_encode(op, args[0]))
@@ -237,13 +286,19 @@ def disassemble(words: List[int]) -> List[str]:
         b   = (w >>  4) & 0xF
         imm =  w        & 0xF
         mnem = OPCODE_REV.get(op, f"OP{op:X}")
+        if op == 0x0 and imm in (1, 2, 3, 4):
+            mnem = {1: "IFX", 2: "IFZ", 3: "MARK", 4: "REFLECT"}[imm]
         # format operands
-        if op in (0x0, 0x6, 0xF):  # NOP, INIT, HALT
+        if op in (0x0, 0x6, 0xF) and not (op == 0x0 and imm in (1, 2, 3, 4)):  # NOP, INIT, HALT
             ops = ""
         elif op in (0x1, 0x2, 0x4, 0x8, 0xA):  # H X MEASURE LOAD_AMP Y
             ops = f"q{a}"
         elif op in (0x3, 0x7, 0xB):  # CNOT SWAP CZ
             ops = f"q{a}, q{b}"
+        elif op == 0x0 and imm in (1, 2):  # IFX/IFZ [SW]
+            ops = f"m{a}, q{b}"
+        elif op == 0x0 and imm in (3, 4):  # MARK/REFLECT [SW]
+            ops = f"|{a:04b}⟩"
         elif op in (0x5, 0xD):  # PHASE RZ
             ops = f"q{a}, {imm}  (φ={imm*22.5:.1f}°)"
         elif op == 0xC:  # CCX
@@ -252,7 +307,7 @@ def disassemble(words: List[int]) -> List[str]:
             ops = f"{imm}"
         else:
             ops = f"a={a} b={b} imm={imm}"
-        sw = "  [SW]" if op in (0xA, 0xB, 0xC, 0xD) else ""
+        sw = "  [SW]" if (op in (0xA, 0xB, 0xC, 0xD) or (op == 0x0 and imm in (1, 2, 3, 4))) else ""
         rows.append(f"  {pc:3d}  0x{w:04X}  {mnem:8s} {ops}{sw}")
     return rows
 
@@ -276,6 +331,57 @@ def hex_export(words: List[int]) -> str:
 # ═══════════════════════════════════════════════════════════════════════════════
 # SECTION 3: SIMULATOR CORE
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def _validate_noise_probability(noise_p: float) -> float:
+    """Validate and normalize the public depolarizing probability input."""
+    if isinstance(noise_p, bool) or not isinstance(noise_p, numbers.Real):
+        raise TypeError("noise_p must be a real number")
+    value = float(noise_p)
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ValueError("noise_p must be finite and within [0.0, 1.0]")
+    return value
+
+
+def _validate_nonnegative_integer(value: int, name: str, minimum: int = 0) -> int:
+    """Validate an integer count at a public API boundary."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value < minimum:
+        comparator = "non-negative" if minimum == 0 else f">= {minimum}"
+        raise ValueError(f"{name} must be {comparator}")
+    return value
+
+
+def _validate_qubit_index(q: int) -> int:
+    """Validate a public four-qubit index."""
+    if isinstance(q, bool) or not isinstance(q, int):
+        raise TypeError("qubit index must be an integer")
+    if q < 0 or q >= QUBITS:
+        raise ValueError(f"qubit index must be in range 0-{QUBITS - 1}")
+    return q
+
+
+def _validate_state_vector(state, name: str) -> List[complex]:
+    """Validate a finite state vector without requiring exact unit norm."""
+    try:
+        values = list(state)
+    except TypeError as exc:
+        raise TypeError(f"{name} must be a sequence of numeric values") from exc
+    if len(values) != STATES:
+        raise ValueError(f"{name} must contain exactly {STATES} elements")
+    converted = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, numbers.Number):
+            raise TypeError(f"{name} must contain only numeric values")
+        try:
+            z = complex(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TypeError(f"{name} must contain only numeric values") from exc
+        if not math.isfinite(z.real) or not math.isfinite(z.imag):
+            raise ValueError(f"{name} must contain only finite numeric values")
+        converted.append(z)
+    return converted
+
 
 def _q(x: float) -> float:
     """Round to Q4.12 grid, clamp to representable range (mirrors the RTL)."""
@@ -309,8 +415,10 @@ class QGRIMSim:
     pi: float = 0.0
     trace: List[Tuple[int, int, float]] = field(default_factory=list)
     _rng: random.Random = field(default_factory=random.Random)
+    _noise_active: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self):
+        self.noise_p = _validate_noise_probability(self.noise_p)
         self._rng = random.Random(self.seed)
         self.state[0] = 1.0 + 0j   # |0000⟩
 
@@ -325,6 +433,7 @@ class QGRIMSim:
         self.measurements.clear()
         self.pi = 0.0
         self.trace.clear()
+        self._noise_active = False
 
     def clone(self) -> "QGRIMSim":
         """Return a deep copy of this simulator state."""
@@ -335,23 +444,28 @@ class QGRIMSim:
         s.measurements = dict(self.measurements)
         s.pi = self.pi
         s.trace = list(self.trace)
+        s._noise_active = self._noise_active
         s._rng = random.Random(self._rng.random())
         return s
 
     # ── noise ──────────────────────────────────────────────────────────────────
 
     def _apply_noise(self, qubits: List[int]):
-        """Apply single-qubit depolarizing channel to each qubit in list."""
-        if self.noise_p <= 0.0:
+        """Apply one non-recursive depolarizing decision per affected qubit."""
+        if self.noise_p <= 0.0 or self._noise_active:
             return
-        for q in qubits:
-            r = self._rng.random()
-            if r < self.noise_p / 3:
-                self._pauli_x(q)
-            elif r < 2 * self.noise_p / 3:
-                self._pauli_y_raw(q)   # raw avoids Q4.12 quantise overhead
-            elif r < self.noise_p:
-                self._phase_raw(q, 8)  # Z
+        self._noise_active = True
+        try:
+            for q in qubits:
+                r = self._rng.random()
+                if r < self.noise_p / 3:
+                    self._pauli_x(q)
+                elif r < 2 * self.noise_p / 3:
+                    self._pauli_y_raw(q)   # raw avoids Q4.12 quantise overhead
+                elif r < self.noise_p:
+                    self._phase_raw(q, 8)  # Z
+        finally:
+            self._noise_active = False
 
     def _pauli_y_raw(self, q: int):
         """Y gate without quantization (noise helper)."""
@@ -506,7 +620,17 @@ class QGRIMSim:
         b   = (instr >>  4) & 0xF
         imm =  instr        & 0xF
 
-        if   op == 0x0: pass                          # NOP
+        if   op == 0x0:
+            if imm == 1 and self.measurements.get(a, 0) == 1:
+                self._pauli_x(b)
+            elif imm == 2 and self.measurements.get(a, 0) == 1:
+                self._phase(b, 8)                       # conditional Z
+            elif imm == 3:
+                self.state[a] = -self.state[a]          # MARK basis [SW]
+            elif imm == 4:
+                for i in range(STATES):
+                    if i != a:
+                        self.state[i] = -self.state[i]  # REFLECT basis [SW]
         elif op == 0x1: self._hadamard(a)             # H
         elif op == 0x2: self._pauli_x(a)              # X
         elif op == 0x3: self._cnot(a, b)              # CNOT
@@ -567,6 +691,7 @@ class QGRIMSim:
         Compute Bloch sphere (x, y, z) for qubit q via reduced density matrix.
         Returns (x, y, z) where x²+y²+z² ≤ 1 (= 1 for pure single-qubit state).
         """
+        q = _validate_qubit_index(q)
         mask = 1 << q
         rho00 = rho01 = rho10 = rho11 = 0j
         for i in range(STATES):
@@ -581,7 +706,7 @@ class QGRIMSim:
                 elif bi == 1 and bj == 0: rho10 += val
                 else:                     rho11 += val
         x = 2.0 * rho01.real
-        y = 2.0 * rho01.imag
+        y = -2.0 * rho01.imag
         z = (rho00 - rho11).real
         return float(x), float(y), float(z)
 
@@ -619,6 +744,24 @@ class QGRIMSim:
         """
         if partition_a is None:
             partition_a = [0, 1]
+        else:
+            try:
+                partition_a = list(partition_a)
+            except TypeError as exc:
+                raise TypeError(
+                    "partition_a must be an iterable of integer qubit indices"
+                ) from exc
+            if any(isinstance(q, bool) or not isinstance(q, int)
+                   for q in partition_a):
+                raise TypeError(
+                    "partition_a must contain only integer qubit indices"
+                )
+            if any(q < 0 or q >= QUBITS for q in partition_a):
+                raise ValueError(
+                    f"partition_a qubits must be in range 0-{QUBITS - 1}"
+                )
+            if len(set(partition_a)) != len(partition_a):
+                raise ValueError("partition_a must not contain duplicate qubits")
         # Build amplitude matrix: rows = A-subspace, cols = B-subspace
         a_bits = partition_a
         b_bits = [q for q in range(QUBITS) if q not in a_bits]
@@ -632,14 +775,21 @@ class QGRIMSim:
             b_idx = sum(((idx >> q) & 1) << k for k, q in enumerate(b_bits))
             M[a_idx][b_idx] = self.state[idx]
 
-        # Singular values of M via eigenvalues of M†M
-        n = min(dim_a, dim_b)
-        # Compute Gram matrix G = M†M (dim_b × dim_b)
-        G = [[sum(M[k][i].conjugate() * M[k][j] for k in range(dim_a))
-               for j in range(dim_b)] for i in range(dim_b)]
+        # Singular values of M are the nonzero eigenvalues of either M†M
+        # or MM†.  Use the smaller side to keep the eigensolver problem small.
+        if dim_a < dim_b:
+            # Reduced matrix on partition A: G = M M† (dim_a × dim_a).
+            G = [[sum(M[i][k] * M[j][k].conjugate() for k in range(dim_b))
+                  for j in range(dim_a)] for i in range(dim_a)]
+            gram_dim = dim_a
+        else:
+            # Reduced matrix on complementary partition B: G = M†M.
+            G = [[sum(M[k][i].conjugate() * M[k][j] for k in range(dim_a))
+                  for j in range(dim_b)] for i in range(dim_b)]
+            gram_dim = dim_b
 
         # Find eigenvalues of Hermitian G via power iteration + deflation
-        eigenvalues = _hermitian_eigenvalues(G, dim_b)
+        eigenvalues = _hermitian_eigenvalues(G, gram_dim)
         eigenvalues = [max(0.0, e.real) for e in eigenvalues]
 
         # Von Neumann entropy S = -Σ λ log₂(λ)
@@ -651,6 +801,7 @@ class QGRIMSim:
 
     def fidelity(self, other_state: List[complex]) -> float:
         """Fidelity F = |⟨ψ|φ⟩|² between this state and another."""
+        other_state = _validate_state_vector(other_state, "other_state")
         inner = sum(self.state[i].conjugate() * other_state[i] for i in range(STATES))
         return abs(inner) ** 2
 
@@ -703,58 +854,75 @@ class QGRIMSim:
 
 def _hermitian_eigenvalues(A: List[List[complex]], n: int) -> List[complex]:
     """
-    Find all eigenvalues of n×n Hermitian matrix via power iteration + deflation.
-    Uses varied starting vectors to handle degenerate eigenvalues correctly.
-    Sufficient for n ≤ 8; used for entanglement entropy.
+    Find all eigenvalues of an n×n Hermitian matrix with Jacobi rotations.
+
+    This is a small-matrix, stdlib-only solver for the entropy path. Unlike
+    power iteration plus rank-one deflation, Jacobi diagonalization retains
+    repeated eigenvalues and does not depend on choosing distinct eigenvectors
+    for degenerate eigenspaces. The returned values are the real diagonal of
+    the converged Hermitian form; ordering is intentionally unspecified.
     """
-    eigs: List[complex] = []
-    # Work on a mutable copy
-    B = [[A[i][j] for j in range(n)] for i in range(n)]
-    # Basis vectors used as starting points — varied per deflation step
-    # so degenerate eigenvalues (same λ, different eigenvectors) are both found.
-    _PHI = 1.6180339887  # golden ratio for quasi-random angles
+    if n <= 0:
+        return []
+    if n == 1:
+        return [complex(A[0][0].real)]
 
-    for eig_idx in range(n):
-        best_lam = 0.0
-        best_v = [0j] * n
+    B = [[complex(A[i][j]) for j in range(n)] for i in range(n)]
+    scale = max((abs(B[i][j]) for i in range(n) for j in range(n)), default=0.0)
+    tol = max(1e-14, scale * 1e-14)
 
-        # Try several starting vectors; keep result with largest |lam|
-        for restart in range(4):
-            angle_offset = eig_idx * _PHI + restart * 0.7853981
-            v = [complex(math.cos(angle_offset + k * _PHI),
-                         math.sin(angle_offset + k * 1.2345))
-                 for k in range(n)]
-            norm_v = math.sqrt(sum(abs(x) ** 2 for x in v))
-            if norm_v < 1e-12:
-                continue
-            v = [x / norm_v for x in v]
+    # A full sweep visits every off-diagonal pair. The bound is deliberately
+    # generous for n <= 8, the supported entropy-matrix size.
+    for _ in range(100):
+        off_max = max(
+            (abs(B[i][j]) for i in range(n) for j in range(i + 1, n)),
+            default=0.0,
+        )
+        if off_max <= tol:
+            break
 
-            lam = 0.0
-            for _ in range(300):
-                Av = [sum(B[i][j] * v[j] for j in range(n)) for i in range(n)]
-                new_norm = math.sqrt(sum(abs(x) ** 2 for x in Av))
-                if new_norm < 1e-14:
-                    lam = 0.0
-                    break
-                lam = sum(v[i].conjugate() * Av[i] for i in range(n)).real
-                v = [x / new_norm for x in Av]
+        for p in range(n - 1):
+            for q in range(p + 1, n):
+                b = B[p][q]
+                radius = abs(b)
+                if radius <= tol:
+                    continue
 
-            if abs(lam) > abs(best_lam):
-                best_lam = lam
-                best_v = v[:]
+                a = B[p][p].real
+                d = B[q][q].real
+                tau = (d - a) / (2.0 * radius)
+                if tau >= 0.0:
+                    t = 1.0 / (tau + math.sqrt(1.0 + tau * tau))
+                else:
+                    t = -1.0 / (-tau + math.sqrt(1.0 + tau * tau))
+                c = 1.0 / math.sqrt(1.0 + t * t)
+                s = t * c
+                phase = b / radius
 
-        eigs.append(best_lam)
-        # Deflate: B = B - lam * v v†  (removes the found eigenvector)
-        for i in range(n):
-            for j in range(n):
-                B[i][j] -= best_lam * best_v[i] * best_v[j].conjugate()
+                # Apply the complex Jacobi similarity rotation to the two
+                # affected columns/rows while preserving Hermiticity.
+                for k in range(n):
+                    if k == p or k == q:
+                        continue
+                    bkp = c * B[k][p] - s * phase.conjugate() * B[k][q]
+                    bkq = s * phase * B[k][p] + c * B[k][q]
+                    B[k][p], B[p][k] = bkp, bkp.conjugate()
+                    B[k][q], B[q][k] = bkq, bkq.conjugate()
 
-    return eigs
+                app = a * c * c - 2.0 * radius * s * c + d * s * s
+                aqq = d * c * c + 2.0 * radius * s * c + a * s * s
+                B[p][p] = complex(app, 0.0)
+                B[q][q] = complex(aqq, 0.0)
+                B[p][q] = B[q][p] = 0j
+
+    return [complex(B[i][i].real) for i in range(n)]
 
 
 def fidelity(state_a: List[complex], state_b: List[complex]) -> float:
-    """Fidelity F = |⟨a|b⟩|² between two pure states."""
-    inner = sum(state_a[i].conjugate() * state_b[i] for i in range(len(state_a)))
+    """Fidelity F = |⟨a|b⟩|² between two finite 16-element state vectors."""
+    state_a = _validate_state_vector(state_a, "state_a")
+    state_b = _validate_state_vector(state_b, "state_b")
+    inner = sum(state_a[i].conjugate() * state_b[i] for i in range(STATES))
     return abs(inner) ** 2
 
 
@@ -853,8 +1021,10 @@ def sample_circuit(
 ) -> Dict[str, int]:
     """
     Run the circuit `shots` times (independent fresh state each run).
+    `shots` must be a non-negative integer; zero returns an empty dictionary.
     Returns a dict: 4-bit bitstring → count.
     """
+    shots = _validate_nonnegative_integer(shots, "shots")
     program = assemble(source)
     counts: Dict[str, int] = {}
     rng = random.Random(seed)
@@ -918,6 +1088,7 @@ def chsh_test(shots_per_setting: int = 500) -> str:
     Classical bound:  |S| ≤ 2
     Quantum maximum:  |S| = 2√2 ≈ 2.828
     """
+    shots_per_setting = _validate_nonnegative_integer(shots_per_setting, "shots_per_setting", 1)
     settings = [
         ("a=0,    b=π/4",   0.0,             math.pi / 4),
         ("a=0,    b=3π/4",  0.0,             3 * math.pi / 4),
@@ -1083,27 +1254,24 @@ HALT
 """),
 
     "grover": (
-        "Grover search for |0101⟩ (qubits 0,1,2,3 = 1,0,1,0 from LSB)",
+        "Grover search for |0101⟩ (engineering reconstruction, q0 is LSB)",
         """\
 INIT
-; Uniform superposition
+; Engineering reconstruction: one standard Grover iteration on four qubits.
+; Target |0101> is index 5 because q0 is the least-significant bit.
+; MARK/REFLECT are simulator-only basis operators, not hardware ISA.
+; Oracle O = I - 2|5><5|. X1,X3 map target index 5 to index 15.
 H 0
 H 1
 H 2
 H 3
-; Oracle: mark |0101⟩ — phase flip via CZ chain
-; |0101⟩ = q0=1, q1=0, q2=1, q3=0
 X 1
 X 3
-; Multi-controlled phase flip (flip sign of |1111⟩ after X on 1,3)
-; Approximate with: H q3; CCX q0 q1 q2; H q3  ... but CCX needs 3 controls
-; Use CZ + H trick for the marked state:
-H 3
-CCX 0 1 2
-H 3
+MARK 15
 X 1
 X 3
-; Diffusion operator (inversion about average)
+; Diffusion D = 2|s><s| - I.
+; REFLECT 15 is 2|1111><1111| - I, so H X REFLECT X H = D.
 H 0
 H 1
 H 2
@@ -1112,9 +1280,7 @@ X 0
 X 1
 X 2
 X 3
-H 3
-CCX 0 1 2
-H 3
+REFLECT 15
 X 0
 X 1
 X 2
@@ -1127,20 +1293,36 @@ HALT
 """),
 
     "qft": (
-        "Quantum Fourier Transform on 3 qubits",
+        "Quantum Fourier Transform on 3 qubits (forward, q0 is LSB)",
         """\
 INIT
-H 0
-PHASE 1 4
-CNOT 0 1
-PHASE 2 2
-CNOT 0 2
-PHASE 2 4
-CNOT 1 2
-H 1
-PHASE 2 4
-CNOT 1 2
+; Engineering reconstruction: forward QFT on q0,q1,q2.
+; Convention: F|x> = sum_y exp(+2πi*x*y/8)|y>/sqrt(8), q0 is LSB.
+; CP(c,t,theta) = P_c(theta/2) P_t(theta/2) CNOT(c,t)
+;                 P_t(-theta/2) CNOT(c,t).
+; Prepare q2 first because q0 is the least-significant wire.
 H 2
+; CP(q1,q2,π/2)
+PHASE 1 2
+PHASE 2 2
+CNOT 1 2
+PHASE 2 14
+CNOT 1 2
+; CP(q0,q2,π/4)
+PHASE 0 1
+PHASE 2 1
+CNOT 0 2
+PHASE 2 15
+CNOT 0 2
+H 1
+; CP(q0,q1,π/2)
+PHASE 0 2
+PHASE 1 2
+CNOT 0 1
+PHASE 1 14
+CNOT 0 1
+H 0
+; Reverse-wire swap for the declared integer-index convention.
 SWAP 0 2
 HALT
 """),
@@ -1159,9 +1341,9 @@ CNOT 0 1
 H 0
 MEASURE 0
 MEASURE 1
-; Classical corrections on q2 (always applied in software model)
-X 2
-PHASE 2 8
+; Classical corrections: X if m1=1, Z if m0=1
+IFX 1 2
+IFZ 0 2
 HALT
 """),
 
@@ -1813,6 +1995,10 @@ def menu_isa():
   0xB     CZ          c  t            Controlled-Z
   0xC     CCX         c1  c2  target  Toffoli gate  (c1=A, c2=B, t=IMM)
   0xD     RZ          q  idx          Alias for PHASE (float-exact intent)
+  NOP IMM=1 IFX       m  q            Simulator-only X(q) if measurement m == 1
+  NOP IMM=2 IFZ       m  q            Simulator-only Z(q) if measurement m == 1
+  NOP IMM=3 MARK      basis           Simulator-only phase flip of one basis state
+  NOP IMM=4 REFLECT   basis           Simulator-only reflection about one basis state
 
  Macro aliases (assembler expands to ISA words):
   S  q                S gate = PHASE q 4      (π/2)
@@ -2133,4 +2319,4 @@ def cli():
 
 if __name__ == "__main__":
     cli()
-=====================================
+# =====================================
