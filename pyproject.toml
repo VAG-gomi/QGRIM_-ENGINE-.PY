@@ -8,5 +8,13 @@ dependencies = []
 [project.scripts]
 qgrim = "QGRIM_ENGINE:cli"
 
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["QGRIM_ENGINE"]
+packages = ["qgrim"]
+
 [tool.pytest.ini_options]
 testpaths = ["test_bell.py", "test_ccx.py", "test_cnot.py", "test_cz.py", "test_entropy.py", "test_ghz.py", "test_grover.py", "test_measure.py", "test_noise.py", "test_sample.py", "test_swap.py", "test_api_contracts.py"]

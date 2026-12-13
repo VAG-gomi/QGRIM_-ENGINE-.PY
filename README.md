@@ -1,6 +1,6 @@
 # QGRIM Engine v2.1
 
-QGRIM is a **classical, four-qubit state-vector simulator** implemented in a single Python module. It tracks 16 complex amplitudes, applies Q4.12-style fixed-point quantization at the simulator’s stored-state boundaries, supports Born-rule measurement and collapse, and provides a small assembler, simulator, sampler, analysis helpers, CLI, and interactive REPL.
+QGRIM is a **classical, four-qubit state-vector simulator** implemented as a small Python package (`qgrim/`), split on 2026-12-13 from the original single module `QGRIM_ENGINE.py`, which remains as a compatibility doorway re-exporting the package. It tracks 16 complex amplitudes, applies Q4.12-style fixed-point quantization at the simulator’s stored-state boundaries, supports Born-rule measurement and collapse, and provides a small assembler, simulator, sampler, analysis helpers, CLI, and interactive REPL.
 
 QGRIM is not a quantum computer and does not provide quantum speedup. It runs quantum-circuit mathematics on a conventional CPU. The hardware-facing descriptions in this repository refer to a proposed FPGA-oriented ISA/model, not physical qubits.
 
@@ -22,7 +22,18 @@ The final hardening commit defines `noise_p` as a finite real probability in `[0
 
 ## Running QGRIM
 
-The primary runtime is `QGRIM_ENGINE.py` and requires only the Python standard library.
+The primary runtime is `QGRIM_ENGINE.py` and requires only the Python standard library. Keep it together with the `qgrim/` folder (on Pydroid, copy both). The package layout mirrors the original file's sections, one job per module:
+
+| Module | Contents |
+|---|---|
+| `qgrim/isa.py` | Instruction set constants and look-up tables |
+| `qgrim/validate.py` | Input validators and Q4.12 fixed-point helpers |
+| `qgrim/assembler.py` | Assembler, disassembler, hex export |
+| `qgrim/simulator.py` | `QGRIMSim` state-vector engine |
+| `qgrim/analysis.py` | Linear algebra helpers, fidelity |
+| `qgrim/visualize.py` | Circuit visualizer, shot sampler |
+| `qgrim/circuits.py` | CHSH test, 19 built-in circuits |
+| `qgrim/cli.py` | Save/load, interactive REPL, menus, CLI |
 
 ```bash
 python3 QGRIM_ENGINE.py --list
