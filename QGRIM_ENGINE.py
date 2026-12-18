@@ -1,9 +1,7 @@
-===================================================
-
-44% credit goes to replit agent.For writing codes!
-
-====================================================
 #!/usr/bin/env python3
+# ===================================================
+# 44% credit goes to replit agent. For writing codes!
+# ====================================================
 """
 QGRIM v2.1 — Unified Quantum Circuit Engine  [Complete Edition]
 ===============================================================
@@ -11,7 +9,8 @@ Self-contained single file. Runs on any Python 3.8+ including Pydroid (Android).
 No external packages needed — stdlib only.
 
 Features:
-  • Full 4-qubit state-vector simulator (Q4.12 fixed-point, matches the FPGA RTL)
+  • Full 4-qubit state-vector simulator (float amplitudes rounded to a
+    Q4.12 grid after each gate — fixed-point-*style*, not true fixed-point)
   • Depolarizing noise model (configurable per-gate error rate)
   • Assembler: full ISA + macro gates (S, T, Z, SDG, TDG, CX, CY, Y, CZ, Toffoli)
   • Circuit visualizer: ASCII diagram of any assembled program
@@ -23,10 +22,12 @@ Features:
   • Interactive REPL with undo, save, load, formula, bloch commands
   • Shot sampler with ASCII histogram
   • 16 built-in circuits: Bell, GHZ, QFT, teleportation, Deutsch, Bernstein-Vazirani,
-    Grover search, superdense coding, quantum RNG, cluster state, QPE sketch, and more
+    Grover search, superdense coding, RNG demo (seeded PRNG — see qrng
+    circuit note), cluster state, QPE sketch, and more
   • Save/load .qasm programs to disk (Pydroid storage compatible)
-  • Hex export for FPGA flashing via SPI
-  • Full register map and chip info reference
+  • Hex export as real Intel HEX records (no FPGA RTL/SPI code is
+    included in this repository — the hardware ISA is a design target)
+  • Register map and chip info reference (design documentation)
   • Witness / ODEA decoder (S/O/F/X/H labels)
 
 Usage (Pydroid):
@@ -63,7 +64,7 @@ QUBITS = 4
 STATES = 1 << QUBITS   # 16 basis states
 ONE_Q12 = 1 << 12      # 4096
 
-# Phase LUT: 16 angles  k·π/8  for k = 0..15  (matches gate_phase.v exactly)
+# Phase LUT: 16 angles  k·π/8  for k = 0..15
 PHASE_LUT: List[Tuple[float, float]] = [
     (math.cos(k * math.pi / 8), math.sin(k * math.pi / 8)) for k in range(16)
 ]
@@ -78,7 +79,7 @@ WITNESS_MEANING = {
     "X": "Entangled / cross-basis",
 }
 
-# Hardware ISA opcodes — match FPGA chip exactly
+# Intended hardware ISA opcodes (design target; no RTL in this repo)
 HW_OPCODES: Dict[str, int] = {
     "NOP":     0x0,
     "H":       0x1,
@@ -94,7 +95,7 @@ HW_OPCODES: Dict[str, int] = {
     "HALT":    0xF,
 }
 
-# Software-extension opcodes (simulator only — NOT sent to FPGA)
+# Software-extension opcodes (simulator only)
 SW_OPCODES: Dict[str, int] = {
     "Y":   0xA,   # Pauli-Y
     "CZ":  0xB,   # Controlled-Z
@@ -121,6 +122,57 @@ def _encode(op: int, a: int = 0, b: int = 0, imm: int = 0) -> int:
     if not (0 <= op <= 0xF and 0 <= a <= 0xF and 0 <= b <= 0xF and 0 <= imm <= 0xF):
         raise AsmError(f"field out of range: op={op} a={a} b={b} imm={imm}")
     return (op << 12) | (a << 8) | (b << 4) | imm
+
+
+def _validate_operands(mnem: str, args: List[int], lineno: int) -> None:
+    """Reject wrong operand counts and out-of-range qubits/indices.
+
+    The 16-bit encoding can hold values 0-15 in each field, but this
+    simulator only has QUBITS qubits. Without this check, e.g. ``H 7``
+    assembled successfully and then crashed or misbehaved at run time.
+    """
+    one_qubit = {"S", "T", "Z", "SDG", "TDG", "NOT", "H", "X", "Y", "MEASURE"}
+    two_qubits = {"CX", "CY", "CH", "CNOT", "SWAP", "CZ"}
+    three_qubits = {"TOFFOLI", "CCX"}
+
+    def require_count(count: int) -> None:
+        if len(args) != count:
+            raise AsmError(
+                f"line {lineno}: {mnem} needs {count} arg(s), got {len(args)}"
+            )
+
+    def check_qubits(values: List[int]) -> None:
+        for q in values:
+            if not 0 <= q < QUBITS:
+                raise AsmError(
+                    f"line {lineno}: qubit {q} out of range (0-{QUBITS - 1})"
+                )
+
+    if mnem in one_qubit:
+        require_count(1)
+        check_qubits(args)
+    elif mnem in two_qubits:
+        require_count(2)
+        check_qubits(args)
+    elif mnem in three_qubits:
+        require_count(3)
+        check_qubits(args)
+    elif mnem in ("PHASE", "RZ"):
+        require_count(2)
+        check_qubits(args[:1])
+        if not 0 <= args[1] <= 0xF:
+            raise AsmError(f"line {lineno}: phase index {args[1]} out of range (0-15)")
+    elif mnem == "LOAD_AMP":
+        require_count(1)
+        if not 0 <= args[0] < STATES:
+            raise AsmError(f"line {lineno}: basis state {args[0]} out of range (0-{STATES - 1})")
+    elif mnem in ("NOP", "INIT", "HALT"):
+        require_count(0)
+    elif mnem in ("TRACE", "WAIT"):
+        if len(args) > 1:
+            raise AsmError(f"line {lineno}: {mnem} needs at most 1 arg, got {len(args)}")
+        if args and not 0 <= args[0] <= 0xF:
+            raise AsmError(f"line {lineno}: {mnem} value {args[0]} out of range (0-15)")
 
 
 def assemble(source: str) -> List[int]:
@@ -157,6 +209,8 @@ def assemble(source: str) -> List[int]:
             args = [int(x, 0) for x in parts[1:]]
         except ValueError as e:
             raise AsmError(f"line {lineno}: bad argument — {e}")
+
+        _validate_operands(mnem, args, lineno)
 
         # ── macro aliases ─────────────────────────────────────────
         if mnem == "S":
@@ -258,18 +312,23 @@ def disassemble(words: List[int]) -> List[str]:
 
 
 def hex_export(words: List[int]) -> str:
-    """Export assembled program as Intel HEX-style dump for FPGA SPI loading."""
-    lines = ["; QGRIM v2.1 program — load via SPI at PGM_PAGE/PGM_BASE"]
-    lines.append(f"; {len(words)} instruction(s)")
-    lines.append("; addr  hex    binary           mnemonic")
-    lines.append("; ─────────────────────────────────────────────")
-    for i, w in enumerate(words):
-        op = (w >> 12) & 0xF
-        mnem = OPCODE_REV.get(op, f"OP{op:X}")
-        lines.append(f";  {i:03d}  0x{w:04X}  {w:016b}  {mnem}")
-    lines.append("; Raw hex for SPI upload:")
-    raw = " ".join(f"0x{w:04X}" for w in words)
-    lines.append(raw)
+    """Export assembled program as real Intel HEX records.
+
+    Each 16-bit instruction word is stored big-endian; records hold
+    16 bytes (8 words) with correct checksums and an EOF record, so
+    standard flashing tools can parse the output. (No FPGA RTL or SPI
+    loader is included in this repository.)
+    """
+    data = b"".join((w & 0xFFFF).to_bytes(2, "big") for w in words)
+    lines = [f"; QGRIM program: {len(words)} instruction word(s), "
+             "big-endian, Intel HEX"]
+    for offset in range(0, len(data), 16):
+        chunk = data[offset:offset + 16]
+        record = bytes([len(chunk), (offset >> 8) & 0xFF, offset & 0xFF,
+                        0x00]) + chunk
+        checksum = (-sum(record)) & 0xFF
+        lines.append(":" + record.hex().upper() + f"{checksum:02X}")
+    lines.append(":00000001FF")
     return "\n".join(lines)
 
 
@@ -278,7 +337,8 @@ def hex_export(words: List[int]) -> str:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def _q(x: float) -> float:
-    """Round to Q4.12 grid, clamp to representable range (mirrors the RTL)."""
+    """Round a float to the Q4.12 grid (amplitudes stay Python floats;
+    this mimics fixed-point rounding, it is not fixed-point arithmetic)."""
     v = round(x * ONE_Q12)
     v = max(-(1 << 15), min((1 << 15) - 1, v))
     return v / ONE_Q12
@@ -293,10 +353,9 @@ class QGRIMSim:
     """
     Pure-Python model of the QGRIM v2.1 core.
 
-    Mirrors the RTL at the algorithmic level:
-      - Q4.12 fixed-point arithmetic throughout (same as FPGA)
+    Classical state-vector model:
+      - Float amplitudes rounded to a Q4.12 grid after each gate
       - Born-rule measurement with wavefunction collapse
-      - Paired-addressing gate traversal (matches pair_addr_gen.v)
       - Depolarizing noise model (noise_p > 0 to enable)
       - Software extension gates: Y, CZ, Toffoli (CCX)
     """
@@ -347,11 +406,21 @@ class QGRIMSim:
         for q in qubits:
             r = self._rng.random()
             if r < self.noise_p / 3:
-                self._pauli_x(q)
+                self._pauli_x_raw(q)  # raw: _pauli_x would re-trigger noise
             elif r < 2 * self.noise_p / 3:
                 self._pauli_y_raw(q)   # raw avoids Q4.12 quantise overhead
             elif r < self.noise_p:
                 self._phase_raw(q, 8)  # Z
+
+    def _pauli_x_raw(self, q: int):
+        """X gate without noise/quantization (noise helper)."""
+        new = self.state[:]
+        mask = 1 << q
+        for i in range(STATES):
+            if not (i & mask):
+                j = i | mask
+                new[i], new[j] = self.state[j], self.state[i]
+        self.state = new
 
     def _pauli_y_raw(self, q: int):
         """Y gate without quantization (noise helper)."""
@@ -459,6 +528,11 @@ class QGRIMSim:
                 new.append(_q(v.real) + 1j * _q(v.imag))
             else:
                 new.append(0j)
+        # Grid rounding above breaks normalisation slightly; rescale so
+        # the collapsed state stays a valid unit-norm state vector.
+        total = math.sqrt(sum(abs(a) ** 2 for a in new))
+        if total > 1e-12:
+            new = [a / total for a in new]
         self.state = new
         self.measurements[q] = bit
         self.pi = _q(self.pi + (16 / 4096))
@@ -581,7 +655,7 @@ class QGRIMSim:
                 elif bi == 1 and bj == 0: rho10 += val
                 else:                     rho11 += val
         x = 2.0 * rho01.real
-        y = 2.0 * rho01.imag
+        y = -2.0 * rho01.imag
         z = (rho00 - rho11).real
         return float(x), float(y), float(z)
 
@@ -624,6 +698,29 @@ class QGRIMSim:
         b_bits = [q for q in range(QUBITS) if q not in a_bits]
         dim_a = 1 << len(a_bits)
         dim_b = 1 << len(b_bits)
+
+        # Fast analytic path when one side is a single qubit: the reduced
+        # density matrix is 2x2, so its eigenvalues have a closed form.
+        # (The general power-iteration path below is far slower.)
+        if len(a_bits) == 1 or len(b_bits) == 1:
+            q = a_bits[0] if len(a_bits) == 1 else b_bits[0]
+            mask = 1 << q
+            rho00 = rho11 = 0.0
+            rho01 = 0j
+            for idx in range(STATES):
+                if idx & mask:
+                    rho11 += abs(self.state[idx]) ** 2
+                else:
+                    rho00 += abs(self.state[idx]) ** 2
+                    rho01 += self.state[idx] * self.state[idx | mask].conjugate()
+            trace = rho00 + rho11
+            det = rho00 * rho11 - abs(rho01) ** 2
+            disc = math.sqrt(max(0.0, trace * trace - 4.0 * det))
+            S = 0.0
+            for lam in ((trace + disc) / 2.0, (trace - disc) / 2.0):
+                if lam > 1e-12:
+                    S -= lam * math.log2(lam)
+            return S
 
         # Map basis index → (a_index, b_index)
         M = [[0j] * dim_b for _ in range(dim_a)]
@@ -850,19 +947,26 @@ def sample_circuit(
     shots: int = 1024,
     seed: int = 0xACE1,
     noise_p: float = 0.0,
+    progress: bool = False,
 ) -> Dict[str, int]:
     """
     Run the circuit `shots` times (independent fresh state each run).
     Returns a dict: 4-bit bitstring → count.
+    Set progress=True to print a simple progress line to stderr.
     """
     program = assemble(source)
     counts: Dict[str, int] = {}
     rng = random.Random(seed)
-    for _ in range(shots):
+    report_every = max(1, shots // 10)
+    for shot in range(1, shots + 1):
         sim = QGRIMSim(seed=rng.randint(0, 0xFFFFFFFF), noise_p=noise_p)
         sim.run(program)
         bits = "".join(str(sim.measurements.get(q, 0)) for q in range(QUBITS))
         counts[bits] = counts.get(bits, 0) + 1
+        if progress and (shot % report_every == 0 or shot == shots):
+            print(f"\rSampling: {shot}/{shots} shots", end="", file=sys.stderr)
+    if progress:
+        print(file=sys.stderr)
     return counts
 
 
@@ -1083,85 +1187,116 @@ HALT
 """),
 
     "grover": (
-        "Grover search for |0101⟩ (qubits 0,1,2,3 = 1,0,1,0 from LSB)",
+        "Grover search for |101> on 3 qubits (q3 ancilla), 2 iterations, P=94.5%",
         """\
 INIT
-; Uniform superposition
+; Uniform superposition over 3 search qubits (q3 = ancilla)
 H 0
 H 1
 H 2
-H 3
-; Oracle: mark |0101⟩ — phase flip via CZ chain
-; |0101⟩ = q0=1, q1=0, q2=1, q3=0
+; Two Grover iterations (optimal for N=8: P(marked) = 94.5%)
+; Oracle: phase-flip marked |101> (X on q1 maps it to |111>;
+; CCCZ via ancilla q3: CCX, CZ, uncompute)
 X 1
-X 3
-; Multi-controlled phase flip (flip sign of |1111⟩ after X on 1,3)
-; Approximate with: H q3; CCX q0 q1 q2; H q3  ... but CCX needs 3 controls
-; Use CZ + H trick for the marked state:
-H 3
-CCX 0 1 2
-H 3
+CCX 0 1 3
+CZ 2 3
+CCX 0 1 3
 X 1
-X 3
-; Diffusion operator (inversion about average)
+; Diffusion: inversion about the mean
 H 0
 H 1
 H 2
-H 3
 X 0
 X 1
 X 2
-X 3
-H 3
-CCX 0 1 2
-H 3
+CCX 0 1 3
+CZ 2 3
+CCX 0 1 3
 X 0
 X 1
 X 2
-X 3
 H 0
 H 1
 H 2
-H 3
+; Oracle: phase-flip marked |101> (X on q1 maps it to |111>;
+; CCCZ via ancilla q3: CCX, CZ, uncompute)
+X 1
+CCX 0 1 3
+CZ 2 3
+CCX 0 1 3
+X 1
+; Diffusion: inversion about the mean
+H 0
+H 1
+H 2
+X 0
+X 1
+X 2
+CCX 0 1 3
+CZ 2 3
+CCX 0 1 3
+X 0
+X 1
+X 2
+H 0
+H 1
+H 2
+MEASURE 0
+MEASURE 1
+MEASURE 2
 HALT
 """),
 
     "qft": (
-        "Quantum Fourier Transform on 3 qubits",
+        "Quantum Fourier Transform on 3 qubits (exact controlled-phase decomposition)",
         """\
 INIT
-H 0
-PHASE 1 4
-CNOT 0 1
-PHASE 2 2
-CNOT 0 2
-PHASE 2 4
-CNOT 1 2
-H 1
-PHASE 2 4
-CNOT 1 2
+; QFT on q0,q1,q2 (q0 = least significant bit). Controlled-
+; phase gates decomposed exactly: CP(theta) = P_t(theta/2)
+; CNOT P_t(-theta/2) CNOT P_c(theta/2). Verified against
+; the DFT matrix on all 8 basis inputs (tests).
 H 2
+PHASE 2 2
+CNOT 1 2
+PHASE 2 14
+CNOT 1 2
+PHASE 1 2
+PHASE 2 1
+CNOT 0 2
+PHASE 2 15
+CNOT 0 2
+PHASE 0 1
+H 1
+PHASE 1 2
+CNOT 0 1
+PHASE 1 14
+CNOT 0 1
+PHASE 0 2
+H 0
 SWAP 0 2
 HALT
 """),
 
     "teleport": (
-        "Quantum teleportation of |+⟩ from q0 to q2",
+        "Quantum teleportation of |+> from q0 to q2 (deferred-measurement corrections)",
         """\
 INIT
-; Prepare |+⟩ message on q0
+; Prepare |+> message on q0
 H 0
 ; Create Bell pair on q1,q2
 H 1
 CNOT 1 2
-; Bell measurement on q0,q1
+; Bell basis rotation on q0,q1
 CNOT 0 1
 H 0
+; Corrections by deferred measurement: classically-conditioned X/Z
+; on q2 are exactly equivalent to coherent CNOT/CZ before measuring
+; q0,q1 — so q2 ends in |+> for EVERY measurement outcome, with no
+; conditional instruction needed. (Verified in tests for all seeds.)
+CNOT 1 2
+CZ 0 2
 MEASURE 0
 MEASURE 1
-; Classical corrections on q2 (always applied in software model)
-X 2
-PHASE 2 8
 HALT
 """),
 
@@ -1233,7 +1368,8 @@ HALT
 """),
 
     "qrng": (
-        "Quantum random number generator — 4 truly random bits",
+        "RNG demo — 4 Born-rule-sampled bits (seeded PRNG in simulation, "
+        "NOT genuine quantum randomness)",
         """\
 INIT
 H 0
@@ -1792,7 +1928,7 @@ def menu_isa():
 ═══ QGRIM v2.1 INSTRUCTION SET ════════════════════════════════════════════
  Encoding:  [15:12] opcode  |  [11:8] A  |  [7:4] B  |  [3:0] IMM
 
- Hardware ISA (runs on FPGA chip):
+ Intended hardware ISA (design target — no RTL in this repository):
   Opcode  Mnemonic    Operands        Description
   ──────  ──────────  ──────────────  ─────────────────────────────────────
   0x0     NOP         —               One cycle of nothing
@@ -1808,7 +1944,7 @@ def menu_isa():
   0xE     WAIT        n               Idle n cycles (hardware sync)
   0xF     HALT        —               Stop, set DONE, raise IRQ
 
- Software-only extensions (simulator only — not sent to FPGA):
+ Software-only extensions (simulator only):
   0xA     Y           q               Pauli-Y gate
   0xB     CZ          c  t            Controlled-Z
   0xC     CCX         c1  c2  target  Toffoli gate  (c1=A, c2=B, t=IMM)
@@ -2058,7 +2194,11 @@ def cli():
 
     elif args[0] == "--shots" and len(args) >= 2:
         name = args[1]
-        n = int(args[2]) if len(args) >= 3 else 512
+        try:
+            n = int(args[2]) if len(args) >= 3 else 512
+        except ValueError:
+            print(f"Invalid shot count '{args[2]}'.", file=sys.stderr)
+            sys.exit(2)
         if name not in BUILTIN_CIRCUITS:
             print(f"Unknown circuit '{name}'.")
             sys.exit(1)
@@ -2078,7 +2218,11 @@ def cli():
             print(d)
 
     elif args[0] == "--chsh":
-        n = int(args[1]) if len(args) >= 2 else 500
+        try:
+            n = int(args[1]) if len(args) >= 2 else 500
+        except ValueError:
+            print(f"Invalid shot count '{args[1]}'.", file=sys.stderr)
+            sys.exit(2)
         print(chsh_test(n))
 
     elif args[0] == "--entropy" and len(args) >= 2:
@@ -2098,7 +2242,11 @@ def cli():
         if err:
             print(err)
             sys.exit(1)
-        prog = assemble(src)
+        try:
+            prog = assemble(src)
+        except AsmError as e:
+            print(f"Assembly error: {e}", file=sys.stderr)
+            sys.exit(1)
         sim = QGRIMSim(noise_p=noise_p)
         sim.run(prog)
         print(sim.dump())
@@ -2126,11 +2274,15 @@ def cli():
         prog = assemble(src)
         print(hex_export(prog))
 
-    else:
+    elif args[0] in ("--help", "-h"):
         print(__doc__)
         sys.exit(0)
+
+    else:
+        print(f"Unknown or incomplete option '{args[0]}'.", file=sys.stderr)
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
     cli()
-=====================================
