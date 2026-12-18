@@ -1,0 +1,13 @@
+[project]
+name = "qgrim-engine"
+version = "2.1.0"
+description = "Classical 4-qubit state-vector quantum circuit simulator (stdlib only)"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+python_files = ["test_*.py"]
